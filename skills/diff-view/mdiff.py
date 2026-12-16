@@ -3,6 +3,7 @@
 # Render a unified diff as GitHub-style standalone HTML (default) or markdown,
 # for the DSH sidebar.
 import argparse
+import difflib
 import html
 import re
 import sys
@@ -21,6 +22,9 @@ STYLE_BLOCK = """<style>
 .sp-h{color:#0550ae}
 .sp-m{color:#6e7781}
 .sp-c{color:#57606a}
+/* Intra-line marks (--intraline): changed words inside a replaced line. */
+.il-a{font-weight:700;background-color:#abf2bc;border-radius:2px}
+.il-d{font-weight:700;background-color:#ffc1c9;text-decoration:line-through}
 /* Wrap mode (off by default): the in-page Wrap button toggles the body class
    "wrap"; --wrap renders that class on from the start.
    The table keeps `table-layout:auto`: the colgroup hints of width:1% for the two
@@ -83,6 +87,63 @@ def esc(text, pipe_safe=False):
     out = html.escape(text, quote=False)
     # markdown pipes inside <td> break table structure; swap them for a box glyph.
     return out.replace('|', '\u2502') if pipe_safe else out
+
+
+def word_spans(old, new):
+    """Word-level diff of two lines: lists of (text, changed) for the old and the new line."""
+    a = re.findall(r'\S+\s*', old)
+    b = re.findall(r'\S+\s*', new)
+    old_spans = []
+    new_spans = []
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        changed = tag != 'equal'
+        if i1 < i2:
+            old_spans.append((''.join(a[i1:i2]), changed))
+        if j1 < j2:
+            new_spans.append((''.join(b[j1:j2]), changed))
+    return old_spans, new_spans
+
+
+def mark_spans(spans, cls, pipe_safe=False):
+    return ''.join('<span class="{}">{}</span>'.format(cls, esc(text, pipe_safe)) if changed else esc(text, pipe_safe)
+                   for text, changed in spans)
+
+
+def pair_replaced(rows):
+    """Map row index -> spans for a run of removed lines directly followed by a run of added lines.
+
+    Lines are paired by text similarity, best first, down to MIN_RATIO; lines left unpaired render plain.
+    """
+    MIN_RATIO = 0.4
+    marks = {}
+    i = 0
+    while i < len(rows):
+        if rows[i][2] != 'del':
+            i += 1
+            continue
+        j = i
+        while j < len(rows) and rows[j][2] == 'del':
+            j += 1
+        k = j
+        while k < len(rows) and rows[k][2] == 'add':
+            k += 1
+        if k > j:
+            candidates = []
+            for d in range(i, j):
+                for a in range(j, k):
+                    ratio = difflib.SequenceMatcher(None, rows[d][3], rows[a][3], autojunk=False).ratio()
+                    if ratio >= MIN_RATIO:
+                        candidates.append((ratio, d, a))
+            used_d = set()
+            used_a = set()
+            for _, d, a in sorted(candidates, reverse=True):
+                if d in used_d or a in used_a:
+                    continue
+                used_d.add(d)
+                used_a.add(a)
+                marks[d], marks[a] = word_spans(rows[d][3], rows[a][3])
+        i = k
+    return marks
 
 
 def stat_spans(added, removed):
@@ -158,16 +219,16 @@ def parse(diff_text):
     return files
 
 
-def render_row(old_no, new_no, kind, text, pipe_safe=False):
+def render_row(old_no, new_no, kind, text, pipe_safe=False, spans=None):
     if kind == 'hunk':
         row_cls = ' class="tr-h"'
         code = '<span class="sp-h">{}</span>'.format(esc(text, pipe_safe))
     elif kind == 'add':
         row_cls = ' class="tr-a"'
-        code = '<span class="sp-a">+</span>' + esc(text, pipe_safe)
+        code = '<span class="sp-a">+</span>' + (mark_spans(spans, 'il-a', pipe_safe) if spans else esc(text, pipe_safe))
     elif kind == 'del':
         row_cls = ' class="tr-d"'
-        code = '<span class="sp-d">-</span>' + esc(text, pipe_safe)
+        code = '<span class="sp-d">-</span>' + (mark_spans(spans, 'il-d', pipe_safe) if spans else esc(text, pipe_safe))
     elif kind == 'meta':
         row_cls = ''
         code = '<span class="sp-m">{}</span>'.format(esc(text, pipe_safe))
@@ -177,12 +238,13 @@ def render_row(old_no, new_no, kind, text, pipe_safe=False):
     return '<tr{}>{}{}{}</tr>'.format(row_cls, num_cell(old_no), num_cell(new_no), code_cell(code))
 
 
-def render_file(block, pipe_safe=False, show_header=True):
+def render_file(block, pipe_safe=False, show_header=True, intraline=False):
     body_rows = []
     if block.binary:
         body_rows.append(render_row(None, None, 'meta', 'Binary file not shown', pipe_safe))
-    for old_no, new_no, kind, text in block.rows:
-        body_rows.append(render_row(old_no, new_no, kind, text, pipe_safe))
+    marks = pair_replaced(block.rows) if (intraline and not block.binary) else {}
+    for index, (old_no, new_no, kind, text) in enumerate(block.rows):
+        body_rows.append(render_row(old_no, new_no, kind, text, pipe_safe, marks.get(index)))
     header = ''
     if show_header:
         header = (
@@ -208,7 +270,7 @@ def render_markdown(files, title):
     return '\n'.join(parts)
 
 
-def render_html(files, title, wrap=False):
+def render_html(files, title, wrap=False, intraline=False):
     total_added = sum(f.added for f in files)
     total_removed = sum(f.removed for f in files)
     parts = [
@@ -227,7 +289,7 @@ def render_html(files, title, wrap=False):
     for block in files:
         parts.append('<details open><summary>{}&nbsp;&nbsp;{}</summary>{}</details>'.format(
             esc(block.display_path), stat_spans(block.added, block.removed),
-            render_file(block, show_header=False)))
+            render_file(block, show_header=False, intraline=intraline)))
     parts.extend([TOGGLE_BUTTON, TOGGLE_SCRIPT, '</body>', '</html>', ''])
     return '\n'.join(parts)
 
@@ -241,6 +303,10 @@ def main():
                     choices=('auto', 'html', 'md'),
                     default='auto',
                     help="output format; 'auto' infers it from the -o extension (default: html)")
+    ap.add_argument('--intraline',
+                    action='store_true',
+                    help='bold the changed words inside each replaced added line and strike the removed '
+                         'words in the removed line (HTML output only)')
     ap.add_argument('--wrap',
                     action='store_true',
                     help='start with long lines wrapped; default is no wrapping '
@@ -270,7 +336,7 @@ def main():
         print('warning: --wrap applies to HTML output only; markdown output is unchanged',
               file=sys.stderr)
     text = (render_markdown(files, args.title) if fmt == 'md'
-            else render_html(files, args.title, wrap=args.wrap))
+            else render_html(files, args.title, wrap=args.wrap, intraline=args.intraline))
     with open(out_path, 'w', encoding='utf-8') as f:
         f.write(text)
     print(out_path)
