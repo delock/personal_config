@@ -117,6 +117,10 @@ def pair_replaced(rows):
     Lines are paired by text similarity, best first, down to MIN_RATIO; lines left unpaired render plain.
     """
     MIN_RATIO = 0.4
+    # Pairing compares every removed line with every added line of the run, so a long
+    # run costs the product of both lengths; a long run is a rewrite rather than an
+    # in-place edit, and leaves nothing useful to mark.
+    MAX_RUN = 200
     marks = {}
     i = 0
     while i < len(rows):
@@ -129,7 +133,9 @@ def pair_replaced(rows):
         k = j
         while k < len(rows) and rows[k][2] == 'add':
             k += 1
-        if k > j:
+        removed = j - i
+        added = k - j
+        if 0 < added and removed <= MAX_RUN and added <= MAX_RUN:
             candidates = []
             for d in range(i, j):
                 for a in range(j, k):
