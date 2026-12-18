@@ -91,8 +91,10 @@ def esc(text, pipe_safe=False):
 
 def word_spans(old, new):
     """Word-level diff of two lines: lists of (text, changed) for the old and the new line."""
-    a = re.findall(r'\S+\s*', old)
-    b = re.findall(r'\S+\s*', new)
+    # Whitespace runs are tokens of their own: \S+\s* drops the leading indentation,
+    # and an indentation-only edit would then pair two lines that render identically.
+    a = re.findall(r'\s+|\S+', old)
+    b = re.findall(r'\s+|\S+', new)
     old_spans = []
     new_spans = []
     for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():

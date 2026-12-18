@@ -44,7 +44,8 @@ them in a webview where CSS works natively.
 
 - A run of removed lines directly followed by a run of added lines is paired up:
   each removed line takes the most similar added line (word-level `difflib` ratio,
-  best first, minimum 0.4) and the two are diffed word by word.
+  best first, minimum 0.4) and the two are diffed word by word; whitespace runs
+  count as words, so an indentation-only change is marked too.
 - In the added (green) line the changed words come out **bold** on a darker green
   (`.il-a`); in the removed (red) line the words that went away are bold and struck
   through (`.il-d`). Unchanged words keep the normal weight, so the reader sees
